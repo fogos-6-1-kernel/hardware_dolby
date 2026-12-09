@@ -14,9 +14,10 @@ import org.lunaris.dolby.domain.models.*
 import org.lunaris.dolby.service.DolbyEffectService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelChildren
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.cancelChildren
 
 class DolbyViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -28,6 +29,7 @@ class DolbyViewModel(application: Application) : AndroidViewModel(application) {
     
     private var speakerStateJob: Job? = null
     private var profileChangeJob: Job? = null
+    private val sliderJobs = mutableMapOf<String, Job>()
     @Volatile private var isCleared = false
 
     init {
@@ -150,20 +152,41 @@ class DolbyViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun setBassLevel(level: Int) {
-        viewModelScope.launch(Dispatchers.IO) {
+    private inline fun updateSliderSetting(
+        key: String,
+        crossinline updateState: (DolbyUiState.Success) -> DolbyUiState.Success,
+        crossinline applyToRepo: (Int) -> Unit
+    ) {
+        val current = _uiState.value as? DolbyUiState.Success
+        val profile = current?.settings?.currentProfile ?: repository.currentProfile.value
+        if (current != null) {
+            _uiState.value = updateState(current)
+        }
+        sliderJobs[key]?.cancel()
+        sliderJobs[key] = viewModelScope.launch(Dispatchers.IO) {
+            delay(35L)
             try {
-                val profile = repository.getCurrentProfile()
-                repository.setBassLevel(profile, level)
-                loadSettings()
+                applyToRepo(profile)
             } catch (e: IllegalArgumentException) {
-                DolbyConstants.dlog(TAG, "Invalid bass level: ${e.message}")
-                _uiState.value = DolbyUiState.Error("Invalid bass level: ${e.message}")
+                DolbyConstants.dlog(TAG, "Invalid $key value: ${e.message}")
+                _uiState.value = DolbyUiState.Error("Invalid value: ${e.message}")
             } catch (e: Exception) {
-                DolbyConstants.dlog(TAG, "Error setting bass level: ${e.message}")
-                _uiState.value = DolbyUiState.Error("Failed to set bass level")
+                DolbyConstants.dlog(TAG, "Error updating $key: ${e.message}")
             }
         }
+    }
+
+    fun setBassLevel(level: Int) {
+        updateSliderSetting(
+            key = "bass",
+            updateState = {
+                it.copy(
+                    settings = it.settings.copy(bassEnhancerEnabled = level > 0),
+                    profileSettings = it.profileSettings.copy(bassLevel = level)
+                )
+            },
+            applyToRepo = { profile -> repository.setBassLevel(profile, level) }
+        )
     }
 
     fun setBassCurve(curve: Int) {
@@ -179,35 +202,23 @@ class DolbyViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setMidLevel(level: Int) {
-        viewModelScope.launch(Dispatchers.IO) {
-            try {
-                val profile = repository.getCurrentProfile()
-                repository.setMidLevel(profile, level)
-                loadSettings()
-            } catch (e: IllegalArgumentException) {
-                DolbyConstants.dlog(TAG, "Invalid mid level: ${e.message}")
-                _uiState.value = DolbyUiState.Error("Invalid mid level: ${e.message}")
-            } catch (e: Exception) {
-                DolbyConstants.dlog(TAG, "Error setting mid level: ${e.message}")
-                _uiState.value = DolbyUiState.Error("Failed to set mid level")
-            }
-        }
+        updateSliderSetting(
+            key = "mid",
+            updateState = {
+                it.copy(profileSettings = it.profileSettings.copy(midLevel = level))
+            },
+            applyToRepo = { profile -> repository.setMidLevel(profile, level) }
+        )
     }
 
     fun setTrebleLevel(level: Int) {
-        viewModelScope.launch(Dispatchers.IO) {
-            try {
-                val profile = repository.getCurrentProfile()
-                repository.setTrebleLevel(profile, level)
-                loadSettings()
-            } catch (e: IllegalArgumentException) {
-                DolbyConstants.dlog(TAG, "Invalid treble level: ${e.message}")
-                _uiState.value = DolbyUiState.Error("Invalid treble level: ${e.message}")
-            } catch (e: Exception) {
-                DolbyConstants.dlog(TAG, "Error setting treble level: ${e.message}")
-                _uiState.value = DolbyUiState.Error("Failed to set treble level")
-            }
-        }
+        updateSliderSetting(
+            key = "treble",
+            updateState = {
+                it.copy(profileSettings = it.profileSettings.copy(trebleLevel = level))
+            },
+            applyToRepo = { profile -> repository.setTrebleLevel(profile, level) }
+        )
     }
 
     fun setVolumeLeveler(enabled: Boolean) {
@@ -259,15 +270,13 @@ class DolbyViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setStereoWidening(amount: Int) {
-        viewModelScope.launch(Dispatchers.IO) {
-            try {
-                val profile = repository.getCurrentProfile()
-                repository.setStereoWideningAmount(profile, amount)
-                loadSettings()
-            } catch (e: Exception) {
-                DolbyConstants.dlog(TAG, "Error setting stereo widening: ${e.message}")
-            }
-        }
+        updateSliderSetting(
+            key = "stereo",
+            updateState = {
+                it.copy(profileSettings = it.profileSettings.copy(stereoWideningAmount = amount))
+            },
+            applyToRepo = { profile -> repository.setStereoWideningAmount(profile, amount) }
+        )
     }
 
     fun setDialogueEnhancer(enabled: Boolean) {
@@ -283,15 +292,13 @@ class DolbyViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setDialogueEnhancerAmount(amount: Int) {
-        viewModelScope.launch(Dispatchers.IO) {
-            try {
-                val profile = repository.getCurrentProfile()
-                repository.setDialogueEnhancerAmount(profile, amount)
-                loadSettings()
-            } catch (e: Exception) {
-                DolbyConstants.dlog(TAG, "Error setting dialogue enhancer amount: ${e.message}")
-            }
-        }
+        updateSliderSetting(
+            key = "dialogue",
+            updateState = {
+                it.copy(profileSettings = it.profileSettings.copy(dialogueEnhancerAmount = amount))
+            },
+            applyToRepo = { profile -> repository.setDialogueEnhancerAmount(profile, amount) }
+        )
     }
 
     fun resetAllProfiles() {
@@ -321,6 +328,8 @@ class DolbyViewModel(application: Application) : AndroidViewModel(application) {
         speakerStateJob = null
         profileChangeJob?.cancel()
         profileChangeJob = null
+        sliderJobs.values.forEach { it.cancel() }
+        sliderJobs.clear()
         repository.close()
         super.onCleared()
     }
